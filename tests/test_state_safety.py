@@ -28,6 +28,7 @@ from ailoop.service import LoopService
 from ailoop.state import (
     StateEventIntegrityError,
     StateLockIntegrityError,
+    StateRetirementIntegrityError,
     StateStore,
     _atomic_write,
 )
@@ -608,7 +609,42 @@ def test_event_append_rejects_post_open_journal_replacement(monkeypatch, tmp_pat
     assert journal.read_bytes() == replacement
 
 
-def test_event_append_tolerates_retirement_directory_disappearing_before_open(
+def test_event_append_rejects_state_root_replacement_during_retirement_probe(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    service = LoopService(tmp_path / "state")
+    state = service.create_loop(make_config(), loop_id="replace-event-root")
+    journal = events_file(service.state_root, state.loop_id)
+    original_journal = journal.read_bytes()
+    displaced_root = tmp_path / "displaced-state-root"
+    replacement_root = service.state_root
+    original_probe = service.store._open_retirement_marker_from_root
+    replaced = False
+
+    def replace_before_retirement_probe(root_descriptor: int, loop_id: str):  # type: ignore[no-untyped-def]
+        nonlocal replaced
+        if not replaced:
+            replacement_root.rename(displaced_root)
+            replacement_root.mkdir(mode=0o700)
+            replaced = True
+        return original_probe(root_descriptor, loop_id)
+
+    monkeypatch.setattr(
+        service.store,
+        "_open_retirement_marker_from_root",
+        replace_before_retirement_probe,
+    )
+
+    with pytest.raises(StateEventIntegrityError, match="Unsafe event journal retirement"):
+        service.store.append_event(state.loop_id, {"event": "unsafe-root-replacement"})
+
+    assert replaced is True
+    assert (displaced_root / state.loop_id / "events.jsonl").read_bytes() == original_journal
+    assert not (replacement_root / state.loop_id).exists()
+
+
+def test_event_append_rejects_retirement_directory_disappearing_after_open(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
@@ -617,7 +653,8 @@ def test_event_append_tolerates_retirement_directory_disappearing_before_open(
     retirement_root = service.state_root / ".retired"
     retirement_root.mkdir(mode=0o700)
     event = {"event": "after-retirement-disappeared"}
-    payload = (json.dumps(event) + "\n").encode()
+    journal = events_file(service.state_root, state.loop_id)
+    original_journal = journal.read_bytes()
     original_stat = os.stat
     removed = False
 
@@ -631,9 +668,10 @@ def test_event_append_tolerates_retirement_directory_disappearing_before_open(
 
     monkeypatch.setattr("ailoop.state.os.stat", remove_after_stat)
 
-    assert service.store.append_event(state.loop_id, event) is True
+    with pytest.raises(StateEventIntegrityError, match="retirement.*identity changed"):
+        service.store.append_event(state.loop_id, event)
     assert removed is True
-    assert events_file(service.state_root, state.loop_id).read_bytes().endswith(payload)
+    assert journal.read_bytes() == original_journal
 
 
 def test_service_keeps_committed_state_when_event_journal_is_unsafe(tmp_path: Path) -> None:
@@ -1032,6 +1070,285 @@ def test_atomic_write_failure_preserves_old_file_and_cleans_temp(
 
     assert path.read_text() == "old"
     assert list(tmp_path.glob(".state.json.*.tmp")) == []
+
+
+@pytest.mark.parametrize(
+    "attack",
+    [
+        "symlink-directory",
+        "file-directory",
+        "group-writable-directory",
+        "symlink-marker",
+        "hardlink-marker",
+        "directory-marker",
+        "fifo-marker",
+        "group-writable-marker",
+    ],
+)
+def test_retirement_reads_reject_unsafe_entries(tmp_path: Path, attack: str) -> None:
+    store = StateStore(tmp_path / "state")
+    loop_id = "unsafe-retirement-read"
+    marker = retired_file(store.state_root, loop_id)
+    retirement_root = marker.parent
+    victim = tmp_path / "retirement-victim"
+    victim.write_text("preserve retirement victim")
+    os.chmod(victim, 0o600)
+    bound_socket: socket.socket | None = None
+
+    if attack == "symlink-directory":
+        external = tmp_path / "external-retired"
+        external.mkdir()
+        retirement_root.symlink_to(external, target_is_directory=True)
+    elif attack == "file-directory":
+        retirement_root.write_text("not a directory")
+    else:
+        retirement_root.mkdir(mode=0o700)
+        if attack == "group-writable-directory":
+            os.chmod(retirement_root, 0o770)
+        elif attack == "symlink-marker":
+            marker.symlink_to(victim)
+        elif attack == "hardlink-marker":
+            os.link(victim, marker)
+        elif attack == "directory-marker":
+            marker.mkdir()
+        elif attack == "fifo-marker":
+            os.mkfifo(marker)
+        else:
+            marker.write_text("{}")
+            os.chmod(marker, 0o660)
+
+    try:
+        with pytest.raises(StateRetirementIntegrityError, match="Unsafe retirement"):
+            store.is_retired(loop_id)
+        with pytest.raises(StateRetirementIntegrityError, match="Unsafe retirement"):
+            store.retirement_record(loop_id)
+    finally:
+        if bound_socket is not None:
+            bound_socket.close()
+
+    assert victim.read_text() == "preserve retirement victim"
+
+
+def test_retirement_reads_preserve_missing_semantics(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "state")
+
+    assert store.is_retired("missing-retirement") is False
+    assert store.retirement_record("missing-retirement") is None
+    assert not (store.state_root / ".retired").exists()
+
+    (store.state_root / ".retired").mkdir(mode=0o700)
+    assert store.is_retired("missing-retirement") is False
+    assert store.retirement_record("missing-retirement") is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"\xff",
+        b"not json",
+        b"[]",
+        b'{}',
+        b'{"loop_id": "wrong", "tombstone": "trash", "retired_at": "now"}',
+        b'{"loop_id": "invalid-record", "tombstone": "", "retired_at": "now"}',
+        b'{"loop_id": "invalid-record", "tombstone": "../trash", "retired_at": "now"}',
+        b'{"loop_id": "invalid-record", "tombstone": "trash"}',
+    ],
+)
+def test_corrupt_safe_retirement_marker_blocks_reuse_but_not_record_read(
+    tmp_path: Path,
+    payload: bytes,
+) -> None:
+    store = StateStore(tmp_path / "state")
+    loop_id = "invalid-record"
+    marker = retired_file(store.state_root, loop_id)
+    marker.parent.mkdir(mode=0o700)
+    marker.write_bytes(payload)
+    os.chmod(marker, 0o600)
+
+    assert store.is_retired(loop_id) is True
+    with pytest.raises(StateRetirementIntegrityError, match="Invalid retirement marker"):
+        store.retirement_record(loop_id)
+
+
+def test_retirement_record_rejects_oversized_marker(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "state")
+    loop_id = "oversized-record"
+    marker = retired_file(store.state_root, loop_id)
+    marker.parent.mkdir(mode=0o700)
+    marker.write_bytes(b"x" * (64 * 1024 + 1))
+    os.chmod(marker, 0o600)
+
+    assert store.is_retired(loop_id) is True
+    with pytest.raises(StateRetirementIntegrityError, match="too large"):
+        store.retirement_record(loop_id)
+
+
+def test_reserve_retirement_creates_private_durable_marker(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "state")
+    loop_id = "reserve-retirement"
+
+    store.reserve_retirement(loop_id, "tombstone-name")
+
+    marker = retired_file(store.state_root, loop_id)
+    assert stat.S_IMODE(marker.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(marker.stat().st_mode) == 0o600
+    assert marker.stat().st_nlink == 1
+    assert store.is_retired(loop_id) is True
+    assert store.retirement_record(loop_id) == {
+        "loop_id": loop_id,
+        "tombstone": "tombstone-name",
+    }
+    assert list(marker.parent.glob(f".{marker.name}.*.tmp")) == []
+
+
+def test_reserve_retirement_rejects_existing_marker_without_overwrite(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "state")
+    loop_id = "existing-retirement"
+    store.reserve_retirement(loop_id, "first-tombstone")
+    marker = retired_file(store.state_root, loop_id)
+    original = marker.read_bytes()
+
+    with pytest.raises(StateRetirementIntegrityError, match="already exists"):
+        store.reserve_retirement(loop_id, "second-tombstone")
+
+    assert marker.read_bytes() == original
+    assert store.retirement_record(loop_id) == {
+        "loop_id": loop_id,
+        "tombstone": "first-tombstone",
+    }
+
+
+@pytest.mark.parametrize("failure_point", ["write", "fsync", "link"])
+def test_reserve_retirement_failure_cleans_unpublished_temp(
+    monkeypatch,
+    tmp_path: Path,
+    failure_point: str,
+) -> None:
+    store = StateStore(tmp_path / "state")
+    loop_id = f"retirement-failure-{failure_point}"
+    marker = retired_file(store.state_root, loop_id)
+
+    def fail(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise OSError(f"injected {failure_point} failure")
+
+    target = f"ailoop.state.os.{failure_point}"
+    monkeypatch.setattr(target, fail)
+    with pytest.raises(OSError, match=f"injected {failure_point} failure"):
+        store.reserve_retirement(loop_id, "tombstone")
+
+    assert not marker.exists()
+    if marker.parent.exists():
+        assert list(marker.parent.glob(f".{marker.name}.*.tmp")) == []
+
+
+def test_reserve_retirement_unlink_failure_preserves_marker(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "state")
+    loop_id = "retirement-post-publish-unlink"
+    marker = retired_file(store.state_root, loop_id)
+    original_unlink = os.unlink
+    failed = False
+
+    def fail_unlink(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal failed
+        if not failed and str(path).startswith(f".{marker.name}."):
+            failed = True
+            raise OSError("injected unlink failure")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr("ailoop.state.os.unlink", fail_unlink)
+
+    with pytest.raises(OSError, match="injected unlink failure"):
+        store.reserve_retirement(loop_id, "tombstone")
+
+    assert store.is_retired(loop_id) is True
+    assert marker.exists()
+
+
+def test_reserve_retirement_new_directory_root_fsync_failure_cleans_temp(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "state")
+    loop_id = "retirement-new-directory-root-fsync"
+    marker = retired_file(store.state_root, loop_id)
+    original_fsync = os.fsync
+    observed_directories = 0
+
+    def fail_selected_directory_fsync(descriptor: int) -> None:
+        nonlocal observed_directories
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            observed_directories += 1
+            if observed_directories == 1:
+                raise OSError("injected state root fsync failure")
+        original_fsync(descriptor)
+
+    monkeypatch.setattr("ailoop.state.os.fsync", fail_selected_directory_fsync)
+    with pytest.raises(OSError, match="injected state root fsync failure"):
+        store.reserve_retirement(loop_id, "tombstone")
+
+    assert marker.exists() is False
+    if marker.parent.exists():
+        assert list(marker.parent.glob(f".{marker.name}.*.tmp")) == []
+
+
+def test_reserve_retirement_published_marker_survives_directory_fsync_failure(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "state")
+    loop_id = "retirement-post-publish-fsync"
+    marker = retired_file(store.state_root, loop_id)
+    original_fsync = os.fsync
+    directory_fsyncs = 0
+    published = False
+
+    def fail_published_directory_fsync(descriptor: int) -> None:
+        nonlocal directory_fsyncs, published
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            directory_fsyncs += 1
+            if marker.exists():
+                published = True
+            if published:
+                raise OSError("injected published directory fsync failure")
+        original_fsync(descriptor)
+
+    monkeypatch.setattr("ailoop.state.os.fsync", fail_published_directory_fsync)
+    with pytest.raises(OSError, match="injected published directory fsync failure"):
+        store.reserve_retirement(loop_id, "tombstone")
+
+    assert store.is_retired(loop_id) is True
+    assert marker.exists()
+
+
+def test_reserve_retirement_rejects_marker_replacement_before_publish(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "state")
+    loop_id = "replacement-retirement"
+    marker = retired_file(store.state_root, loop_id)
+    original_link = os.link
+    replaced = False
+
+    def replace_before_link(src, dst, *args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal replaced
+        if not replaced:
+            marker.write_text("attacker marker")
+            os.chmod(marker, 0o600)
+            replaced = True
+        return original_link(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr("ailoop.state.os.link", replace_before_link)
+
+    with pytest.raises(StateRetirementIntegrityError, match="already exists"):
+        store.reserve_retirement(loop_id, "tombstone")
+
+    assert replaced is True
+    assert marker.read_text() == "attacker marker"
+    assert list(marker.parent.glob(f".{marker.name}.*.tmp")) == []
 
 
 def test_retired_loop_id_cannot_be_recreated_or_mutated(tmp_path: Path) -> None:
