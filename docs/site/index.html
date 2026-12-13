@@ -324,6 +324,21 @@
           padding: 12px 0;
         }
       }
+      .loop-lab { padding: 0 1.35rem 1.3rem; }
+      .loop-lab .rail { display: flex; gap: .35rem; padding-block: .75rem; }
+      .loop-lab i { height: .45rem; background: #364359; border-radius: .35rem; flex: 1; }
+      .loop-lab i.done { background: #87eed2; }
+      .loop-lab output { display: block; color: #c9d8ed; font: .9rem/1.5 system-ui,sans-serif; }
+      .loop-lab button { min-height: 42px; font: 650 .95rem system-ui,sans-serif; padding: .6rem .95rem; border: 1px solid #4d667a; background: #15283a; color: white; border-radius: .65rem; margin: .8rem .45rem 0 0; cursor: pointer; }
+      .loop-lab button:first-of-type { background: #8ff1d6; color: #071922; }
+      .loop-lab button:hover { border-color: white; }
+      .terminal:has(.loop-lab:not([hidden])) pre { min-height: 6rem; padding: 1rem 1.35rem 0; margin: 0; }
+      @media (max-width: 640px) {
+        .hero .hero-grid { padding-block: 0; gap: 1.25rem; }
+        .hero .terminal pre { font-size: .9rem; }
+        .hero .author-row { margin-top: .75rem; }
+        .terminal::before { aspect-ratio: 2.9; }
+      }
     </style>
   </head>
   <body>
@@ -372,6 +387,34 @@ demo-loop  ▶ running  3/∞
 
 $ ailoop pause demo-loop
 ⏸  demo-loop · pause_requested</pre>
+            <div class="loop-lab" hidden>
+              <div class="rail" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+              <output></output>
+              <button type="button">Pause loop</button><button type="button">Reset</button>
+            </div>
+            <script>
+              const demo = document.querySelector('.loop-lab');
+              const terminal = demo.previousElementSibling;
+              const stages = [
+                ['ps', 'running · iteration 3', 'Interactive example. Pause at the next iteration boundary.', 'Pause loop'],
+                ['pause demo-loop', 'pause_requested', 'The current pass can finish. Check the loop before continuing.', 'Check status'],
+                ['status demo-loop', 'paused · iteration 3', 'The task file stays in place. Resume when you’re ready.', 'Resume loop'],
+                ['resume demo-loop', 'running · iteration 4', 'The next pass picks up the remaining tasks.', 'Run again']
+              ];
+              let step = 0;
+              function showStage(index) {
+                step = index;
+                const [command, status, note, action] = stages[index];
+                terminal.textContent = `$ ailoop ${command}\n\ndemo-loop  ›  ${status}`;
+                demo.querySelector('output').textContent = note;
+                demo.querySelector('button').textContent = action;
+                demo.querySelectorAll('i').forEach((bar, n) => bar.classList.toggle('done', n <= index));
+              }
+              demo.querySelector('button').onclick = () => showStage((step + 1) % stages.length);
+              demo.lastElementChild.onclick = () => showStage(0);
+              showStage(0);
+              demo.hidden = false;
+            </script>
           </div>
         </div>
       </section>
