@@ -100,29 +100,24 @@
         padding: 48px 0 28px;
       }
 
-      .site-art {
-        position: fixed;
-        inset: 0;
-        z-index: 0;
-        pointer-events: none;
-        opacity: 0.42;
-        background-image: url("../branding/site-bg-loop-grid-arcs.svg");
-        background-position: center top;
-        background-repeat: no-repeat;
-        background-size: cover;
-        mix-blend-mode: screen;
-      }
-
-      main,
-      .topbar,
-      .footer {
-        position: relative;
-        z-index: 1;
-      }
+      main { overflow-wrap: anywhere; }
+      .hero, .section { scroll-margin-top: 5rem; }
+      .hero-grid > *, .card, .feature, .use-case { min-width: 0; }
+      .terminal::before { display: block; content: ""; aspect-ratio: 2; background: url("./loop.webp") center / cover; }
+      .terminal pre { color: #a5f4d4; white-space: pre-wrap; }
+      .terminal-bar::after { content: "Example session"; margin-left: auto; color: #c1d1e6; font: .8rem monospace; }
+      .brand span, h1 span { color: #91eed9; }
+      .brand span { font-size: 1.5em; vertical-align: middle; }
+      .hero .btn-primary { color: #092326; background: #91eed9; box-shadow: none; }
+      .hero .eyebrow { border: 0; padding: 0; background: transparent; color: #91eed9; letter-spacing: .12em; text-transform: uppercase; font: 600 .8rem monospace; }
+      .nav a { padding: .5rem 0; color: #c5d3e5; }
+      .hero .lead { color: #bdcde0; }
+      :focus-visible { outline: 3px solid #ffc077; outline-offset: 4px; }
+      @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 
       .hero-grid {
         display: grid;
-        grid-template-columns: 1.15fr 0.85fr;
+        grid-template-columns: 1.04fr 1fr;
         gap: 28px;
         align-items: center;
       }
@@ -308,6 +303,13 @@
       }
 
       @media (max-width: 980px) {
+        .topbar { position: static; }
+        .nav { gap: .25rem 1rem; }
+        .hero { padding-top: 1.75rem; }
+        .hero-grid .terminal { width: min(100%, 600px); }
+        .hero h1 { font-size: clamp(2.25rem, 8vw, 4rem); }
+        .topbar-inner { gap: .25rem; }
+        .hero, .section { scroll-margin-top: .5rem; }
         .hero-grid,
         .quick-grid,
         .feature-grid,
@@ -325,10 +327,9 @@
     </style>
   </head>
   <body>
-    <div class="site-art" aria-hidden="true"></div>
     <header class="topbar">
       <div class="wrap topbar-inner">
-        <a class="brand" href="#top">ailoop 🔁</a>
+        <a class="brand" href="#top"><span aria-hidden="true">∞</span> ailoop</a>
         <nav class="nav" aria-label="Primary">
           <a href="#quick-start">Quick start</a>
           <a href="#task-file-mode">Task file</a>
@@ -343,27 +344,19 @@
       <section class="hero">
         <div class="wrap hero-grid">
           <div>
-            <div class="eyebrow">CLI · durable state · task files · presets</div>
-            <h1>Run AI terminal tools in repeatable loops</h1>
+            <div class="eyebrow">Terminal automation</div>
+            <h1>Run AI tools in <span>repeatable loops.</span></h1>
             <p class="lead">
-              `ailoop` helps you replace brittle one-off shell loops with a safer flow built around YAML config, pause/resume, strict task files, durable state, saved presets/history, and JSON-friendly output.
+              Give your agent a task file and a stopping point. Pause a run, check its progress and pick up where you left off.
             </p>
             <div class="cta-row">
-              <a class="btn btn-primary" href="#quick-start">⚡ Get started</a>
-              <a class="btn btn-secondary" href="#docs">📚 Docs</a>
-              <a class="btn btn-secondary" href="https://github.com/dmoliveira/ailoop/releases">Releases</a>
+              <a class="btn btn-primary" href="#quick-start">Run your first loop ↓</a>
+              <a class="btn btn-secondary" href="#docs">Browse docs</a>
             </div>
             <div class="author-row">
               <span>By <strong>Diego Marinho</strong></span>
               <a href="https://github.com/dmoliveira">GitHub</a>
               <a href="https://www.linkedin.com/in/dmoliveira/">LinkedIn</a>
-            </div>
-            <div class="chip-row" aria-label="Key features">
-              <span class="chip">YAML config</span>
-              <span class="chip">presets + replay</span>
-              <span class="chip">pause/resume</span>
-              <span class="chip">JSON output</span>
-              <span class="chip">OpenCode / Codex / Claude</span>
             </div>
           </div>
 
@@ -375,9 +368,7 @@
             </div>
             <pre>$ ailoop ps
 
-ID             State         Prog   Updated              Summary
--------------  ------------  -----  -------------------  -------
-demo-loop      ▶ running       3/∞  2026-05-16 08:00:11  review repo
+demo-loop  ▶ running  3/∞
 
 $ ailoop pause demo-loop
 ⏸  demo-loop · pause_requested</pre>
@@ -390,7 +381,7 @@ $ ailoop pause demo-loop
           <div class="kicker">Why ailoop</div>
           <h2>Better than a brittle <code>while true</code> shell loop</h2>
           <p class="section-lead">
-            Most AI terminal workflows begin as a fast shell loop and then grow messy. `ailoop` keeps the good part — fast repetition — while adding controls, structure, state, and automation-friendly output.
+            Configure OpenCode, Codex or Claude with YAML. Save and replay presets, keep run history and pipe JSON output to your other tools.
           </p>
           <div class="feature-grid">
             <div class="feature"><h3>🔁 Repeatable runs</h3><p>Run forever or for a fixed number of steps with one command.</p></div>
@@ -408,7 +399,7 @@ $ ailoop pause demo-loop
       <section class="section" id="quick-start">
         <div class="wrap">
           <div class="kicker">Quick start</div>
-          <h2>Get to the first successful run fast</h2>
+          <h2>Run your first loop</h2>
           <p class="section-lead">Two small steps are enough for the first run: install locally, then start one loop.</p>
           <div class="quick-grid">
             <div class="card">
@@ -444,7 +435,7 @@ uv run ailoop replay &lt;memory-id&gt;</pre>
       <section class="section" id="task-file-mode">
         <div class="wrap">
           <div class="kicker">Task file mode</div>
-          <h2>Use a strict Markdown task file when the loop should stop on task completion</h2>
+          <h2>Stop when the task list is clear</h2>
           <p class="section-lead">
             Task file mode is a strong fit for structured AI work. The loop continues while <code>To do</code> or <code>Doing</code> still has real tasks.
           </p>
@@ -489,7 +480,7 @@ uv run ailoop run "Work the task list." \
       <section class="section" id="docs">
         <div class="wrap">
           <div class="kicker">Docs</div>
-          <h2>Use the site as a front door to the repo docs</h2>
+          <h2>Documentation</h2>
           <div class="docs-grid">
             <a href="https://github.com/dmoliveira/ailoop#readme"><strong>README</strong><span>Main project overview and quick start.</span></a>
             <a href="https://github.com/dmoliveira/ailoop/blob/main/docs/task-file.md"><strong>Task file</strong><span>Strict Markdown format, rules, and stop behavior.</span></a>
